@@ -79,6 +79,7 @@ interface ProcessorContext extends Input {
   needsCompaction: boolean
   currentText: MessageV2.TextPart | undefined
   reasoningMap: Record<string, MessageV2.ReasoningPart>
+  deepseekCache: { totalHit: number; totalMiss: number; totalWrite: number }
 }
 
 type StreamEvent = LLMEvent
@@ -119,6 +120,7 @@ export const layer = Layer.effect(
         needsCompaction: false,
         currentText: undefined,
         reasoningMap: {},
+        deepseekCache: { totalHit: 0, totalMiss: 0, totalWrite: 0 },
       }
       let aborted = false
       const slog = log.clone().tag("session.id", input.sessionID).tag("messageID", input.assistantMessage.id)
@@ -559,6 +561,25 @@ export const layer = Layer.effect(
               usage: value.usage ?? new Usage({}),
               metadata: value.providerMetadata,
             })
+            if (ctx.model.api.id.toLowerCase().includes("deepseek")) {
+              const { read, write } = usage.tokens.cache
+              ctx.deepseekCache.totalHit += read
+              ctx.deepseekCache.totalMiss += usage.tokens.input
+              ctx.deepseekCache.totalWrite += write
+              const { totalHit, totalMiss } = ctx.deepseekCache
+              const turnTotal = read + write + usage.tokens.input
+              const turnRate = turnTotal > 0 ? ((read / turnTotal) * 100).toFixed(1) : "0.0"
+              const sesTotal = totalHit + totalMiss
+              const sesRate = sesTotal > 0 ? ((totalHit / sesTotal) * 100).toFixed(1) : "0.0"
+              slog.info("deepseek cache", {
+                hit: read,
+                miss: usage.tokens.input,
+                write,
+                "turn rate": `${turnRate}%`,
+                "session rate": `${sesRate}%`,
+                cost: `$${usage.cost.toFixed(4)}`,
+              })
+            }
             if (!ctx.assistantMessage.summary) {
               // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
               if (flags.experimentalEventSystem) {
